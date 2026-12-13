@@ -1,5 +1,6 @@
 # Build artifacts and downloaded sources
 *.pkg.tar.zst
+*.tar.gz
 *.deb
 *.rpm
 *.AppImage

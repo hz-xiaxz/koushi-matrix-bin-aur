@@ -37,37 +37,82 @@ jobs:
           tag="$(jq -r '.tag_name' <<<"$release")"
           version="${tag#v}"
 
-          if ! jq -e '[.assets[].name] | index("Koushi-linux-x64.deb")' >/dev/null <<<"$release"; then
-            echo "::warning::release $tag has no Koushi-linux-x64.deb asset; skipping"
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          for required in \
+            Koushi-linux-x64-pacman.tar.gz \
+            Koushi-linux-x64.PKGBUILD \
+            Koushi-linux-x64.PKGBUILD.sha256; do
+            if ! jq -e --arg name "$required" '[.assets[].name] | index($name)' >/dev/null <<<"$release"; then
+              echo "::warning::release $tag is missing $required; skipping"
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+
+          current_pkgver="$(bash -c 'source ./PKGBUILD && printf "%s" "$pkgver"')"
+          current_pkgrel="$(bash -c 'source ./PKGBUILD && printf "%s" "$pkgrel"')"
+          already_pacman=false
+          if grep -q 'Koushi-linux-x64-pacman\.tar\.gz' PKGBUILD; then
+            already_pacman=true
           fi
 
-          current="$(sed -n 's/^pkgver=//p' PKGBUILD)"
-          if [[ "$version" == "$current" ]]; then
+          if [[ "$version" == "$current_pkgver" && "$already_pacman" == "true" ]]; then
             echo "PKGBUILD is already at $version"
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          # The release ships a sha256sum-format checksum next to the asset,
-          # so the 50 MB package never has to be downloaded here.
-          sha="$(curl -fsSL \
-            "https://github.com/shinaoka/koushi-matrix/releases/download/${tag}/Koushi-linux-x64.deb.sha256" \
-            | awk '{print $1}')"
-          if [[ ! "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+
+          base_url="https://github.com/shinaoka/koushi-matrix/releases/download/${tag}"
+          curl -fsSL -o "$tmpdir/Koushi-linux-x64.PKGBUILD" "${base_url}/Koushi-linux-x64.PKGBUILD"
+          curl -fsSL -o "$tmpdir/Koushi-linux-x64.PKGBUILD.sha256" "${base_url}/Koushi-linux-x64.PKGBUILD.sha256"
+
+          expected_sha="$(awk '{print $1}' "$tmpdir/Koushi-linux-x64.PKGBUILD.sha256")"
+          if [[ ! "$expected_sha" =~ ^[0-9a-f]{64}$ ]]; then
             echo "::error::unexpected checksum payload for $tag"
             exit 1
           fi
+          actual_sha="$(sha256sum "$tmpdir/Koushi-linux-x64.PKGBUILD" | awk '{print $1}')"
+          if [[ "$actual_sha" != "$expected_sha" ]]; then
+            echo "::error::PKGBUILD sha256 mismatch for $tag (expected $expected_sha, got $actual_sha)"
+            exit 1
+          fi
 
-          sed -i \
-            -e "s/^pkgver=.*/pkgver=${version}/" \
-            -e "s/^pkgrel=.*/pkgrel=1/" \
-            -e "s/^sha256sums=.*/sha256sums=('${sha}')/" \
-            PKGBUILD
+          upstream_pkgname="$(bash -c 'source "$1" && printf "%s" "$pkgname"' _ "$tmpdir/Koushi-linux-x64.PKGBUILD")"
+          upstream_pkgver="$(bash -c 'source "$1" && printf "%s" "$pkgver"' _ "$tmpdir/Koushi-linux-x64.PKGBUILD")"
+          upstream_pkgrel="$(bash -c 'source "$1" && printf "%s" "$pkgrel"' _ "$tmpdir/Koushi-linux-x64.PKGBUILD")"
+          if [[ "$upstream_pkgname" != "koushi-matrix-bin" || "$upstream_pkgver" != "$version" ]]; then
+            echo "::error::unexpected PKGBUILD metadata ($upstream_pkgname $upstream_pkgver, expected koushi-matrix-bin $version)"
+            exit 1
+          fi
+          if ! grep -q 'Koushi-linux-x64-pacman\.tar\.gz' "$tmpdir/Koushi-linux-x64.PKGBUILD"; then
+            echo "::error::downloaded PKGBUILD for $tag does not reference Koushi-linux-x64-pacman.tar.gz"
+            exit 1
+          fi
 
-          echo "Updating $current -> $version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # When migrating an already-published pkgver from the legacy .deb PKGBUILD,
+          # bump pkgrel so existing AUR installations receive the pacman-release package.
+          target_pkgrel="$upstream_pkgrel"
+          if [[ "$version" == "$current_pkgver" && "$already_pacman" != "true" && "$current_pkgrel" =~ ^[0-9]+$ ]]; then
+            target_pkgrel="$((current_pkgrel + 1))"
+            sed -i -E "s/^pkgrel=.*/pkgrel='${target_pkgrel}'/" "$tmpdir/Koushi-linux-x64.PKGBUILD"
+          fi
+
+          {
+            if ! grep -q '^# Maintainer:' "$tmpdir/Koushi-linux-x64.PKGBUILD"; then
+              printf '# Maintainer: hzxiaxz <hzxiaxz at gmail dot com>\n'
+            fi
+            cat "$tmpdir/Koushi-linux-x64.PKGBUILD"
+          } > PKGBUILD
+
+          if [[ "$target_pkgrel" == "1" ]]; then
+            bump_label="$version"
+          else
+            bump_label="${version}-${target_pkgrel}"
+          fi
+          echo "Updating ${current_pkgver}-${current_pkgrel} -> ${version}-${target_pkgrel}"
+          echo "version=$bump_label" >> "$GITHUB_OUTPUT"
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
       # Regenerates .SRCINFO, builds the package to prove the source and
