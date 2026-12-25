@@ -8,15 +8,21 @@ AUR package, which directly picks the official `Koushi-linux-x64.PKGBUILD` and
 ## Automation
 
 [`update-aur.yml`](.github/workflows/update-aur.yml) runs daily. It reads the
-newest upstream release, verifies that `Koushi-linux-x64-pacman.tar.gz`,
+highest stable or numbered beta release (including GPUI betas) with Arch assets, verifies that `Koushi-linux-x64-pacman.tar.gz`,
 `Koushi-linux-x64.PKGBUILD`, and `Koushi-linux-x64.PKGBUILD.sha256` are present,
 verifies the `PKGBUILD` SHA-256, adopts the upstream `PKGBUILD` (keeping the
 `# Maintainer:` header), builds the package once with `makepkg` to prove the
 tarball source and SHA-512 resolve, and pushes `PKGBUILD` and `.SRCINFO` to the
 AUR.
 
-Nothing happens when upstream has not released, when the release carries no
-pacman release assets, or when the checksum file is malformed or mismatches.
+Drafts, alphas and releases missing any required Arch asset are skipped.
+A macOS-only beta leaves Linux on the latest compatible release. The workflow
+never rolls back to an older version. A malformed or mismatched checksum
+fails the run before publication.
+
+For a tag like `v0.43.0-beta.3`, keep `_pkgver=0.43.0-beta.3` for downloads
+and use `pkgver=0.43.0beta.3` so pacman upgrades to `0.43.0` when it ships.
+Apply the same conversion for manual releases.
 
 The workflow needs no attention: it also commits a monthly stamp file, so
 GitHub never suspends the schedule for the 60-day inactivity rule. A failing

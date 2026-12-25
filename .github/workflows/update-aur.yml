@@ -32,22 +32,18 @@ jobs:
         run: |
           set -euo pipefail
 
-          # releases/latest excludes drafts and prereleases.
-          release="$(gh api repos/shinaoka/koushi-matrix/releases/latest)"
-          tag="$(jq -r '.tag_name' <<<"$release")"
+          python3 -B -m unittest discover -s .github
+          current_version="$(bash -c 'source ./PKGBUILD && printf "%s" "$_pkgver"')"
+          tag="$(gh api --paginate --slurp 'repos/shinaoka/koushi-matrix/releases?per_page=100' |
+            python3 .github/select_release.py "$current_version")"
+          if [[ -z "$tag" ]]; then
+            echo "No compatible release at or above $current_version"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           version="${tag#v}"
-
-          for required in \
-            Koushi-linux-x64-pacman.tar.gz \
-            Koushi-linux-x64.PKGBUILD \
-            Koushi-linux-x64.PKGBUILD.sha256; do
-            if ! jq -e --arg name "$required" '[.assets[].name] | index($name)' >/dev/null <<<"$release"; then
-              echo "::warning::release $tag is missing $required; skipping"
-              echo "changed=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          done
-
+          # pacman sorts 1.0.0_beta.1 above 1.0.0, but 1.0.0beta.1 below it.
+          arch_version="${version/-beta./beta.}"
           current_pkgver="$(bash -c 'source ./PKGBUILD && printf "%s" "$pkgver"')"
           current_pkgrel="$(bash -c 'source ./PKGBUILD && printf "%s" "$pkgrel"')"
           already_pacman=false
@@ -55,7 +51,7 @@ jobs:
             already_pacman=true
           fi
 
-          if [[ "$version" == "$current_pkgver" && "$already_pacman" == "true" ]]; then
+          if [[ "$arch_version" == "$current_pkgver" && "$already_pacman" == "true" ]]; then
             echo "PKGBUILD is already at $version"
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -82,9 +78,14 @@ jobs:
           upstream_pkgname="$(bash -c 'source "$1" && printf "%s" "$pkgname"' _ "$tmpdir/Koushi-linux-x64.PKGBUILD")"
           upstream_pkgver="$(bash -c 'source "$1" && printf "%s" "$pkgver"' _ "$tmpdir/Koushi-linux-x64.PKGBUILD")"
           upstream_pkgrel="$(bash -c 'source "$1" && printf "%s" "$pkgrel"' _ "$tmpdir/Koushi-linux-x64.PKGBUILD")"
-          if [[ "$upstream_pkgname" != "koushi-matrix-bin" || "$upstream_pkgver" != "$version" ]]; then
-            echo "::error::unexpected PKGBUILD metadata ($upstream_pkgname $upstream_pkgver, expected koushi-matrix-bin $version)"
+          upstream_version="$(bash -c 'source "$1" && printf "%s" "$_pkgver"' _ "$tmpdir/Koushi-linux-x64.PKGBUILD")"
+          if [[ "$upstream_pkgname" != "koushi-matrix-bin" || "$upstream_version" != "$version" ||
+                ( "$upstream_pkgver" != "${version/-/_}" && "$upstream_pkgver" != "$arch_version" ) ]]; then
+            echo "::error::unexpected PKGBUILD metadata ($upstream_pkgname $upstream_version $upstream_pkgver for $tag)"
             exit 1
+          fi
+          if [[ "$upstream_pkgver" != "$arch_version" ]]; then
+            sed -i -E "s/^pkgver=.*/pkgver='${arch_version}'/" "$tmpdir/Koushi-linux-x64.PKGBUILD"
           fi
           if ! grep -q 'Koushi-linux-x64-pacman\.tar\.gz' "$tmpdir/Koushi-linux-x64.PKGBUILD"; then
             echo "::error::downloaded PKGBUILD for $tag does not reference Koushi-linux-x64-pacman.tar.gz"
@@ -94,7 +95,7 @@ jobs:
           # When migrating an already-published pkgver from the legacy .deb PKGBUILD,
           # bump pkgrel so existing AUR installations receive the pacman-release package.
           target_pkgrel="$upstream_pkgrel"
-          if [[ "$version" == "$current_pkgver" && "$already_pacman" != "true" && "$current_pkgrel" =~ ^[0-9]+$ ]]; then
+          if [[ "$arch_version" == "$current_pkgver" && "$already_pacman" != "true" && "$current_pkgrel" =~ ^[0-9]+$ ]]; then
             target_pkgrel="$((current_pkgrel + 1))"
             sed -i -E "s/^pkgrel=.*/pkgrel='${target_pkgrel}'/" "$tmpdir/Koushi-linux-x64.PKGBUILD"
           fi
