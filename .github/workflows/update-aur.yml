@@ -106,6 +106,7 @@ jobs:
             fi
             cat "$tmpdir/Koushi-linux-x64.PKGBUILD"
           } > PKGBUILD
+          python3 .github/dependencies.py PKGBUILD
 
           if [[ "$target_pkgrel" == "1" ]]; then
             bump_label="$version"

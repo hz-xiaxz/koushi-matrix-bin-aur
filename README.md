@@ -32,12 +32,15 @@ for an immediate check after an upstream release.
 ## Manual release
 
 ```bash
+# Start in the GitHub automation repository.
+migrate_script="$PWD/.github/dependencies.py"
 git clone ssh://aur@aur.archlinux.org/koushi-matrix-bin.git
 cd koushi-matrix-bin
 curl -fsSLO "https://github.com/shinaoka/koushi-matrix/releases/download/v<version>/Koushi-linux-x64.PKGBUILD"
 curl -fsSLO "https://github.com/shinaoka/koushi-matrix/releases/download/v<version>/Koushi-linux-x64.PKGBUILD.sha256"
 sha256sum --check Koushi-linux-x64.PKGBUILD.sha256
 # prepend Maintainer comment if missing, move to PKGBUILD
+python3 "$migrate_script" PKGBUILD
 makepkg --printsrcinfo > .SRCINFO
 makepkg -f            # verify it builds
 git commit -am "Update to <version>" && git push
@@ -45,6 +48,8 @@ git commit -am "Update to <version>" && git push
 
 ## Packaging notes
 
+- After checksum verification, the updater replaces any legacy `gcc-libs` dependency
+  and ensures `libgcc` is listed. The Koushi binaries link to `libgcc_s.so.1`.
 - `-bin` package: it installs the upstream `Koushi-linux-x64-pacman.tar.gz`
   release archive rather than building from source, which would otherwise need
   the Rust toolchain, Node, and the vendored `matrix-rust-sdk` submodule for
